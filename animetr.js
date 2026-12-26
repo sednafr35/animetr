@@ -1,4 +1,3 @@
-
 const BASE = 'https://turkanime.to';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const DEBUG = false;
@@ -15,7 +14,7 @@ function safeLog(msg) {
 }
 
 function safeError(msg) {
-    try { if (typeof console !== 'undefined' && console.log) console.error('[TurkAnime ERROR] ' + msg); } catch (e) {}
+    try { if (typeof console !== 'undefined' && console.error) console.error('[TurkAnime ERROR] ' + msg); } catch (e) {}
 }
 
 async function soraFetch(url, options = { headers: {}, method: 'GET', body: null }) {
@@ -487,9 +486,17 @@ function unpack(packed) {
         const m = packed.match(/\}\s*\(\s*['"]([\s\S]*?)['"]\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*['"]([\s\S]*?)['"]\s*\.\s*split\s*\(\s*['"]\|['"]\s*\)\s*\)/);
         if (!m) return null;
         const payload = m[1], radix = parseInt(m[2], 10), count = parseInt(m[3], 10), sym = m[4].split('|');
-        let r = payload;
-        for (let i = count - 1; i >= 0; i--) { if (!sym[i]) continue; const t = encodeBaseN(i, radix); r = r.replace(new RegExp('\\b' + t + '\\b', 'g'), sym[i]); }
-        return r;
+        
+        const dict = {};
+        for (let i = 0; i < count; i++) {
+            if (sym[i]) {
+                dict[encodeBaseN(i, radix)] = sym[i];
+            }
+        }
+        
+        return payload.replace(/\b\w+\b/g, (match) => {
+            return dict[match] !== undefined ? dict[match] : match;
+        });
     } catch (e) { return null; }
 }
 
@@ -673,17 +680,37 @@ function parsePlayers(html) {
     const players = [];
     const br = /<button[^>]*class="[^"]*izle-kaynak-btn[^"]*"[^>]*data-source\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)<\/button>/gi;
     let match;
+
+    
+    const SUPPORTED_PLAYERS = new Set(['clone', 'mailru', 'mail.ru', 'vk', 'mp4upload', 'google drive', 'uqload']);
+    const DISPLAY_NAMES = {
+        'clone': 'Clone',
+        'mailru': 'MailRu',
+        'mail.ru': 'MailRu',
+        'vk': 'VK',
+        'mp4upload': 'MP4Upload',
+        'google drive': 'Google Drive',
+        'uqload': 'Uqload'
+    };
+
     while ((match = br.exec(html)) !== null) {
         const full = match[0];
         const source = match[1].replace(/&amp;/g, '&');
-        const name = match[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        const rawName = match[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        const normalizedName = rawName.toLowerCase();
+
         const fidM = full.match(/data-fansub\s*=\s*"([^"]*)"/i);
         const fid = fidM ? fidM[1] : '';
         const fname = fansubMap[fid] || (fid ? 'Fansub ' + fid : '');
+
         if (!source) continue;
-        if (/^sibnet$/i.test(name) || /^embedgram$/i.test(name)) continue;
-        if (/^mail\.ru$/i.test(name)) { players.push({ name: 'MAILRU', url: source, fansub: fname, fansubId: fid }); continue; }
-        players.push({ name: name || 'Server', url: source, fansub: fname, fansubId: fid });
+
+        if (!SUPPORTED_PLAYERS.has(normalizedName)) {
+            safeLog(`parsePlayers: Desteklenmeyen player atlandı: ${rawName}`);
+            continue;
+        }
+
+        players.push({ name: DISPLAY_NAMES[normalizedName] || rawName, url: source, fansub: fname, fansubId: fid });
     }
     players.sort((a, b) => {
         const p = n => { const x = n.toUpperCase(); if (x === 'VK') return 0; if (x === 'MP4UPLOAD') return 1; if (x === 'GOOGLE DRIVE') return 2; if (x === 'UQLOAD') return 3; if (x === 'CLONE') return 4; if (x === 'MAILRU') return 5; return 6; };
@@ -693,65 +720,74 @@ function parsePlayers(html) {
 }
 
 async function extractStreamUrl(url) {
-    cryptoSelfTest();
     try {
         const html = await soraFetch(url, { headers: { 'User-Agent': UA } });
         if (!html) return JSON.stringify({ streams: [], subtitle: null });
         const players = parsePlayers(html);
         if (players.length === 0) return JSON.stringify({ streams: [], subtitle: null });
-        const streams = [];
-        for (const p of players) {
+        
+        const streamPromises = players.map(async (p) => {
             const prefix = p.fansub ? p.fansub + ' · ' : '';
-            if (/^clone$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                const ab = await resolveAbyss(im[1], url);
-                for (const s of ab) streams.push({ title: prefix + 'Clone · ' + s.key, streamUrl: s.url, headers: s.headers });
-            } else if (/^mailru$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                const mailruUrl = im[1];
-                safeLog('extractStreamUrl: MailRu iframe URL = ' + mailruUrl);
-                const stream = await resolveMailru(mailruUrl);
-                if (stream && stream.url) streams.push({ title: prefix + 'MailRu', streamUrl: stream.url, headers: stream.headers });
-            } else if (/^vk$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                if (!im[1].includes('vk.com') && !im[1].includes('vkvideo.ru')) continue;
-                for (const s of await resolveVkAll(im[1])) streams.push({ title: prefix + 'VK · ' + s.key, streamUrl: s.url, headers: s.headers });
-            } else if (/^mp4upload$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                if (!im[1].includes('mp4upload.com')) continue;
-                for (const s of await resolveMp4uploadAll(im[1])) streams.push({ title: prefix + 'MP4Upload · ' + s.key, streamUrl: s.url, headers: s.headers });
-            } else if (/^google drive$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                if (!im[1].includes('drive.google.com')) continue;
-                const st = await resolveGoogleDrive(im[1]);
-                if (st && st.url) streams.push({ title: prefix + 'Google Drive', streamUrl: st.url, headers: st.headers });
-            } else if (/^uqload$/i.test(p.name)) {
-                const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
-                if (!eh) continue;
-                const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
-                if (!im) continue;
-                if (!im[1].includes('uqload')) continue;
-                for (const s of await resolveUqloadAll(im[1])) streams.push({ title: prefix + 'Uqload · ' + s.key, streamUrl: s.url, headers: s.headers });
-            } else {
-                const st = await resolveEmbed(p.url, url);
-                if (st && st.url && st.url.startsWith('http')) streams.push({ title: prefix + p.name, streamUrl: st.url, headers: st.headers });
+            try {
+                if (/^clone$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    const ab = await resolveAbyss(im[1], url);
+                    return ab.map(s => ({ title: prefix + 'Clone · ' + s.key, streamUrl: s.url, headers: s.headers }));
+                } else if (/^mailru$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    const stream = await resolveMailru(im[1]);
+                    return (stream && stream.url) ? [{ title: prefix + 'MailRu', streamUrl: stream.url, headers: stream.headers }] : [];
+                } else if (/^vk$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    if (!im[1].includes('vk.com') && !im[1].includes('vkvideo.ru')) return [];
+                    const vkStreams = await resolveVkAll(im[1]);
+                    return vkStreams.map(s => ({ title: prefix + 'VK · ' + s.key, streamUrl: s.url, headers: s.headers }));
+                } else if (/^mp4upload$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    if (!im[1].includes('mp4upload.com')) return [];
+                    const mp4Streams = await resolveMp4uploadAll(im[1]);
+                    return mp4Streams.map(s => ({ title: prefix + 'MP4Upload · ' + s.key, streamUrl: s.url, headers: s.headers }));
+                } else if (/^google drive$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    if (!im[1].includes('drive.google.com')) return [];
+                    const st = await resolveGoogleDrive(im[1]);
+                    return (st && st.url) ? [{ title: prefix + 'Google Drive', streamUrl: st.url, headers: st.headers }] : [];
+                } else if (/^uqload$/i.test(p.name)) {
+                    const eh = await soraFetch(p.url, { headers: { 'User-Agent': UA, 'Referer': url } });
+                    if (!eh) return [];
+                    const im = eh.match(/<iframe[^>]*src\s*=\s*["']([^"']+)["']/i);
+                    if (!im) return [];
+                    if (!im[1].includes('uqload')) return [];
+                    const uqStreams = await resolveUqloadAll(im[1]);
+                    return uqStreams.map(s => ({ title: prefix + 'Uqload · ' + s.key, streamUrl: s.url, headers: s.headers }));
+                } else {
+                    const st = await resolveEmbed(p.url, url);
+                    return (st && st.url && st.url.startsWith('http')) ? [{ title: prefix + p.name, streamUrl: st.url, headers: st.headers }] : [];
+                }
+            } catch (e) {
+                safeError('Player çözümlenirken hata (' + p.name + '): ' + e);
+                return [];
             }
-        }
+        });
+
+        const results = await Promise.all(streamPromises);
+        const streams = results.flat();
+        
         safeLog('extractStreamUrl: found ' + streams.length + ' streams');
         return JSON.stringify({ streams, subtitle: null });
     } catch (e) { safeError('extractStreamUrl error: ' + e); return JSON.stringify({ streams: [], subtitle: null }); }
@@ -814,3 +850,5 @@ async function extractEpisodes(url) {
 
 function stripTags(s) { return s.replace(/<[^>]*>/g, ''); }
 function decodeEntities(s) { return s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10))).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' '); }
+
+if (DEBUG) cryptoSelfTest();
