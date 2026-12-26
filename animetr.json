@@ -1,0 +1,19 @@
+{
+    "sourceName": "TurkAnime",
+    "iconUrl": "https://turkanime.to/favicon.ico",
+    "author": {
+        "name": "custom",
+        "icon": "https://turkanime.to/favicon.ico"
+    },
+    "version": "1.2.0",
+    "language": "Turkish (SUB)",
+    "streamType": "HLS",
+    "quality": "720p",
+    "baseUrl": "https://turkanime.to/",
+    "searchBaseUrl": "https://turkanime.to/ara?q=%s",
+    "scriptUrl": "https://raw.githubusercontent.com/sednafr35/animetr/main/animetr.js",
+    "type": "anime",
+    "downloadSupport": false,
+    "asyncJS": true,
+    "streamAsyncJS": false
+}
