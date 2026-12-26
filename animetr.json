@@ -5,10 +5,10 @@
         "name": "custom",
         "icon": "https://turkanime.to/favicon.ico"
     },
-    "version": "1.2.0",
+    "version": "1.2.1",
     "language": "Turkish (SUB)",
     "streamType": "HLS",
-    "quality": "720p",
+    "quality": "1080p",
     "baseUrl": "https://turkanime.to/",
     "searchBaseUrl": "https://turkanime.to/ara?q=%s",
     "scriptUrl": "https://raw.githubusercontent.com/sednafr35/animetr/main/animetr.js",
